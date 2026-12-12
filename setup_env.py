@@ -32,6 +32,8 @@ def install_notebook_filter() -> None:
         return
     command = f'"{Path(sys.executable).as_posix()}" strip_notebook_outputs.py'
     run(["git", "config", "filter.strip-notebook-outputs.clean", command])
+    # A required filter with no smudge command makes Git abort every notebook checkout.
+    run(["git", "config", "filter.strip-notebook-outputs.smudge", "cat"])
     run(["git", "config", "filter.strip-notebook-outputs.required", "true"])
 
 
