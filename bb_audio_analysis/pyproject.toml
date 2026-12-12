@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bb-audio-analysis"
+version = "0.1.0"
+description = "Audacity-style noise reduction, WPE dereverberation and spectrogram tools for black-box audio"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+]
+
+[project.optional-dependencies]
+extract = ["moviepy>=2.0"]
+notebook = [
+    "librosa>=0.10",
+    "matplotlib>=3.7",
+    "soundfile>=0.12",
+    "ipykernel",
+]
+all = ["bb-audio-analysis[extract,notebook]"]
+
+[project.scripts]
+bb-extract-audio = "bb_audio_analysis.extract:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bb_audio_analysis"]
