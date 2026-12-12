@@ -55,14 +55,19 @@ def audio_info(path: Path) -> dict:
 
 def prepare_audio(source: str, output_root: str, route: str,
                   denoise: bool = False, audio_stream: int = 0,
-                  noise_reduction_db: int = 12) -> tuple[Path, Path, dict]:
-    """Extract one stream, optionally apply FFmpeg afftdn, and save provenance."""
+                  noise_reduction_db: int = 12, denoise_method: str = "noisereduce",
+                  denoise_strength: float = 0.8) -> tuple[Path, Path, dict]:
+    """Extract one stream, optionally denoise, and save provenance."""
     ffmpeg, ffprobe = ffmpeg_tools()
     source_path = Path(source).expanduser().resolve()
     if not source_path.is_file():
         raise FileNotFoundError(source_path)
     if audio_stream < 0 or not 1 <= noise_reduction_db <= 30:
         raise ValueError("audio_stream must be >= 0; noise_reduction_db must be 1..30")
+    if denoise_method not in {"noisereduce", "afftdn"}:
+        raise ValueError("denoise_method must be 'noisereduce' or 'afftdn'")
+    if not 0 <= denoise_strength <= 1:
+        raise ValueError("denoise_strength must be 0..1")
     if ffprobe:
         probe = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "stream=index,codec_type",
@@ -84,10 +89,32 @@ def prepare_audio(source: str, output_root: str, route: str,
           "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(original_wav)])
     info = audio_info(original_wav)
     model_wav = run_dir / "audio_16k_mono_model.wav"
-    if denoise:
+    denoise_filter = None
+    if denoise and denoise_method == "afftdn":
+        denoise_filter = f"afftdn=nr={noise_reduction_db}"
         _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-              "-i", str(original_wav), "-af", f"afftdn=nr={noise_reduction_db}",
+              "-i", str(original_wav), "-af", denoise_filter,
               "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(model_wav)])
+    elif denoise and denoise_method == "noisereduce":
+        try:
+            import noisereduce as nr
+            import numpy as np
+        except ImportError as exc:
+            raise RuntimeError("Install requirements-prep.txt in the selected notebook kernel") from exc
+        denoise_filter = f"noisereduce nonstationary prop_decrease={denoise_strength} n_fft=512"
+        with wave.open(str(original_wav), "rb") as reader:
+            samples = np.frombuffer(reader.readframes(reader.getnframes()), dtype="<i2")
+        signal = samples.astype(np.float32) / 32768.0
+        processed = nr.reduce_noise(
+            y=signal, sr=16000, stationary=False, prop_decrease=denoise_strength,
+            n_fft=512, chunk_size=16000 * 10, padding=16000 * 2, n_jobs=1,
+        )
+        pcm = np.rint(np.clip(processed, -1.0, 32767 / 32768) * 32768).astype("<i2")
+        with wave.open(str(model_wav), "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(16000)
+            writer.writeframes(pcm.tobytes())
     else:
         shutil.copy2(original_wav, model_wav)
     processed_info = audio_info(model_wav)
@@ -102,7 +129,9 @@ def prepare_audio(source: str, output_root: str, route: str,
         "source_path": str(source_path), "source_sha256": sha256,
         "route": route, "audio_stream": audio_stream,
         "ffmpeg_executable": ffmpeg,
-        "denoise": denoise, "denoise_filter": f"afftdn=nr={noise_reduction_db}" if denoise else None,
+        "denoise": denoise, "denoise_method": denoise_method if denoise else None,
+        "denoise_strength": denoise_strength if denoise and denoise_method == "noisereduce" else None,
+        "denoise_filter": denoise_filter,
         "original_audio": original_wav.name, "model_audio": model_wav.name,
         **info,
     }
@@ -161,13 +190,14 @@ def save_summary(run_dir: Path, **details: object) -> None:
     )
 
 
-def write_audio_preview(run_dir: Path, *, denoise: bool) -> Path:
+def write_audio_preview(run_dir: Path, *, denoise: bool, method: str = "noisereduce") -> Path:
     """Create an offline comparison page without embedding audio in the notebook."""
     original = run_dir / "audio_16k_mono_original.wav"
     processed = run_dir / "audio_16k_mono_model.wav"
     audio_info(original)
     audio_info(processed)
-    label = "FFmpeg afftdn enabled" if denoise else "Denoising off (same audio)"
+    manifest = json.loads((run_dir / "input_manifest.json").read_text(encoding="utf-8"))
+    label = (manifest.get("denoise_filter") or f"{method} enabled") if denoise else "Denoising off (same audio)"
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Audio comparison</title>
 <style>body{{font:16px system-ui;max-width:800px;margin:2rem auto;padding:0 1rem}}
